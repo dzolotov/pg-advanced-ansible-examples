@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Скрипт резервного копирования PostgreSQL — управляется Ansible
+# {{ ansible_managed }}
+#
+# Делает сжатый дамп каждой БД в {{ backup_dir }} и удаляет копии
+# старше {{ backup_keep_days }} дней.
+
+set -euo pipefail
+
+BACKUP_DIR="{{ backup_dir }}"
+KEEP_DAYS="{{ backup_keep_days }}"
+STAMP="$(date +%Y%m%d_%H%M%S)"
+
+mkdir -p "$BACKUP_DIR"
+
+# Список пользовательских БД (исключая шаблоны)
+DBS="$(psql -tAc "SELECT datname FROM pg_database WHERE datistemplate = false AND datname <> 'postgres';")"
+
+for db in $DBS; do
+  out="${BACKUP_DIR}/${db}_${STAMP}.sql.gz"
+  echo "Дамп $db → $out"
+  pg_dump --format=plain "$db" | gzip > "$out"
+done
+
+# Ротация: удалить дампы старше KEEP_DAYS суток
+find "$BACKUP_DIR" -name '*.sql.gz' -type f -mtime +"$KEEP_DAYS" -delete
+
+echo "Бэкап завершён: $STAMP"

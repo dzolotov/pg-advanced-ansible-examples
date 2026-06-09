@@ -1,0 +1,105 @@
+---
+# Управление конфигурацией PostgreSQL 18.
+#
+# Демонстрирует ДВА подхода к управлению конфигами:
+#   1. postgresql.conf  — целиком из Jinja2-шаблона (ansible.builtin.template),
+#      handler reload через ansible.builtin.systemd_service.
+#   2. pg_hba.conf       — точечно через blockinfile (управляемый блок правил)
+#      и lineinfile (переключение одной директивы).
+#
+# Память считается от фактов хоста, поэтому gather_facts обязателен.
+#
+# Запуск:
+#   ansible-playbook -i inventory.ini configure_postgresql.yml --diff
+#   ansible-playbook -i inventory.ini configure_postgresql.yml --check --diff
+
+- name: Настройка PostgreSQL из шаблонов и lineinfile
+  hosts: postgresql
+  become: true
+  gather_facts: true
+
+  vars:
+    pg_version: "18"
+    pg_environment: "development"   # development | staging | production
+    pg_conf_dir: "/etc/postgresql/{{ pg_version }}/main"
+
+    pg_listen_addresses: "*"
+    pg_port: 5432
+    pg_max_connections: 200
+
+    # Память — производная от RAM хоста (факты setup)
+    pg_shared_buffers: "{{ (ansible_memtotal_mb * 0.25) | int }}MB"
+    pg_effective_cache_size: "{{ (ansible_memtotal_mb * 0.75) | int }}MB"
+    pg_work_mem: "{{ ((ansible_memtotal_mb * 0.25 / pg_max_connections) | int) }}MB"
+    pg_maintenance_work_mem: "{{ (ansible_memtotal_mb * 0.05) | int }}MB"
+
+    pg_wal_level: "replica"
+    pg_log_min_duration_statement: 500
+
+    # Сети, которым разрешён доступ к БД (для pg_hba)
+    pg_allowed_networks:
+      - 10.10.0.0/24
+      - 192.168.56.0/24
+
+  tasks:
+    - name: Показать вычисленные параметры памяти
+      ansible.builtin.debug:
+        msg: >-
+          RAM={{ ansible_memtotal_mb }}MB →
+          shared_buffers={{ pg_shared_buffers }},
+          effective_cache_size={{ pg_effective_cache_size }},
+          work_mem={{ pg_work_mem }}
+
+    # --- 1. postgresql.conf через template ---------------------------------
+    # ВАЖНО: на Debian/Ubuntu НЕ перезаписываем основной postgresql.conf —
+    # он содержит критичные директивы путей (data_directory, hba_file,
+    # ident_file), без которых служба postgresql@18-main не стартует.
+    # Вместо этого кладём наши параметры в conf.d/10-custom.conf — Debian уже
+    # подключает этот каталог строкой include_dir = 'conf.d', и наши значения
+    # переопределяют дефолтные (последний include выигрывает).
+    - name: Убедиться, что каталог conf.d существует
+      ansible.builtin.file:
+        path: "{{ pg_conf_dir }}/conf.d"
+        state: directory
+        owner: postgres
+        group: postgres
+        mode: "0755"
+
+    - name: Развернуть кастомные параметры из шаблона (conf.d drop-in)
+      ansible.builtin.template:
+        src: templates/postgresql.conf.j2
+        dest: "{{ pg_conf_dir }}/conf.d/10-custom.conf"
+        owner: postgres
+        group: postgres
+        mode: "0644"
+        backup: true
+      notify: Reload PostgreSQL
+
+    # --- 2. pg_hba.conf через blockinfile + lineinfile ---------------------
+    - name: Управляемый блок правил доступа в pg_hba.conf (blockinfile)
+      ansible.builtin.blockinfile:
+        path: "{{ pg_conf_dir }}/pg_hba.conf"
+        marker: "# {mark} ANSIBLE MANAGED — application networks"
+        block: |
+          {% for net in pg_allowed_networks %}
+          host    all    all    {{ net }}    scram-sha-256
+          {% endfor %}
+        owner: postgres
+        group: postgres
+        mode: "0640"
+        backup: true
+      notify: Reload PostgreSQL
+
+    - name: Ужесточить локальный доступ — peer вместо trust (lineinfile)
+      ansible.builtin.lineinfile:
+        path: "{{ pg_conf_dir }}/pg_hba.conf"
+        regexp: '^local\s+all\s+all\s+'
+        line: "local   all             all                                     peer"
+        backup: true
+      notify: Reload PostgreSQL
+
+  handlers:
+    - name: Reload PostgreSQL
+      ansible.builtin.systemd_service:
+        name: postgresql
+        state: reloaded

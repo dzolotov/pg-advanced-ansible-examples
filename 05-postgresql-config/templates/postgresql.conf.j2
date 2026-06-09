@@ -1,0 +1,70 @@
+# PostgreSQL custom settings (conf.d drop-in) — управляется Ansible
+# {{ ansible_managed }}
+# Хост: {{ ansible_hostname }}
+#
+# Файл подключается через include_dir = 'conf.d' и ПЕРЕОПРЕДЕЛЯЕТ дефолтные
+# значения основного postgresql.conf, не затрагивая его директивы путей.
+# Память вычисляется от фактов хоста (ansible_memtotal_mb), профиль
+# логирования зависит от переменной pg_environment.
+
+#------------------------------------------------------------------------------
+# CONNECTIONS AND AUTHENTICATION
+#------------------------------------------------------------------------------
+listen_addresses = '{{ pg_listen_addresses | default("localhost") }}'
+port = {{ pg_port | default(5432) }}
+max_connections = {{ pg_max_connections | default(100) }}
+password_encryption = scram-sha-256
+
+#------------------------------------------------------------------------------
+# RESOURCE USAGE (MEMORY)
+#------------------------------------------------------------------------------
+shared_buffers = {{ pg_shared_buffers }}
+effective_cache_size = {{ pg_effective_cache_size }}
+work_mem = {{ pg_work_mem }}
+maintenance_work_mem = {{ pg_maintenance_work_mem }}
+
+#------------------------------------------------------------------------------
+# WRITE-AHEAD LOG
+#------------------------------------------------------------------------------
+wal_level = {{ pg_wal_level | default("replica") }}
+max_wal_senders = {{ pg_max_wal_senders | default(10) }}
+wal_keep_size = {{ pg_wal_keep_size | default("1GB") }}
+checkpoint_completion_target = {{ pg_checkpoint_completion_target | default(0.9) }}
+
+#------------------------------------------------------------------------------
+# LOGGING
+#------------------------------------------------------------------------------
+logging_collector = {{ pg_logging_collector | default("on") }}
+log_directory = '{{ pg_log_directory | default("log") }}'
+log_filename = '{{ pg_log_filename | default("postgresql-%Y-%m-%d_%H%M%S.log") }}'
+log_line_prefix = '%m [%p] %q%u@%d '
+log_timezone = '{{ pg_timezone | default("UTC") }}'
+log_min_duration_statement = {{ pg_log_min_duration_statement | default(1000) }}
+
+{% if pg_environment == 'development' %}
+# Профиль: development — логируем всё для отладки
+log_statement = 'all'
+log_connections = on
+log_disconnections = on
+{% elif pg_environment == 'staging' %}
+# Профиль: staging — логируем только DDL
+log_statement = 'ddl'
+log_connections = on
+{% else %}
+# Профиль: production — минимум логов
+log_statement = 'none'
+log_connections = off
+{% endif %}
+
+#------------------------------------------------------------------------------
+# STATISTICS
+#------------------------------------------------------------------------------
+shared_preload_libraries = 'pg_stat_statements'
+pg_stat_statements.track = all
+
+#------------------------------------------------------------------------------
+# CLIENT DEFAULTS
+#------------------------------------------------------------------------------
+datestyle = 'iso, mdy'
+timezone = '{{ pg_timezone | default("UTC") }}'
+default_text_search_config = 'pg_catalog.english'

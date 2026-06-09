@@ -1,0 +1,25 @@
+---
+# Тот же inventory в формате YAML — нагляднее для сложной структуры,
+# поддерживает вложенность и типы. Эквивалентен inventory.ini.
+
+all:
+  vars:
+    ansible_connection: ssh
+    ansible_become: true
+    ansible_become_method: sudo
+  children:
+    postgresql:
+      vars:
+        ansible_user: ansible
+        ansible_python_interpreter: /usr/bin/python3
+      children:
+        db_master:
+          hosts:
+            db1:
+              ansible_host: 192.168.56.10
+        db_replicas:
+          hosts:
+            db2:
+              ansible_host: 192.168.56.11
+            db3:
+              ansible_host: 192.168.56.12

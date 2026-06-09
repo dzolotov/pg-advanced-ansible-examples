@@ -1,0 +1,92 @@
+---
+# Установка PostgreSQL 18 из официального APT-репозитория PGDG.
+#
+# Современный подход к ключу репозитория: ключ кладётся в /etc/apt/keyrings
+# и привязывается к репозиторию через signed-by (модуль apt_key устарел).
+#
+# Запуск:
+#   ansible-playbook -i inventory.ini install_postgresql.yml
+#   ansible-playbook -i inventory.ini install_postgresql.yml --check
+
+- name: Установка PostgreSQL 18 из репозитория PGDG
+  hosts: postgresql
+  become: true
+
+  vars:
+    pg_version: "18"
+    pg_keyring: /etc/apt/keyrings/pgdg.asc
+    pg_apt_key_url: "https://www.postgresql.org/media/keys/ACCC4CF8.asc"
+
+  tasks:
+    - name: Установить пакеты-предпосылки
+      ansible.builtin.apt:
+        name:
+          - gnupg
+          - ca-certificates
+          - acl              # нужен для корректного become_user: postgres
+        state: present
+        update_cache: true
+
+    - name: Создать каталог для ключей APT
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    - name: Скачать GPG-ключ репозитория PGDG
+      ansible.builtin.get_url:
+        url: "{{ pg_apt_key_url }}"
+        dest: "{{ pg_keyring }}"
+        mode: "0644"
+
+    - name: Подключить APT-репозиторий PGDG (signed-by)
+      ansible.builtin.apt_repository:
+        repo: >-
+          deb [signed-by={{ pg_keyring }}]
+          http://apt.postgresql.org/pub/repos/apt
+          {{ ansible_distribution_release }}-pgdg main
+        state: present
+        filename: pgdg
+        update_cache: true
+
+    - name: Установить пакеты PostgreSQL {{ pg_version }}
+      ansible.builtin.apt:
+        name:
+          - "postgresql-{{ pg_version }}"
+          - "postgresql-contrib-{{ pg_version }}"
+          - "postgresql-client-{{ pg_version }}"
+          - python3-psycopg2   # требуется для модулей community.postgresql
+        state: present
+      notify: Включить и запустить PostgreSQL
+
+    - name: Убедиться, что служба PostgreSQL запущена и в автозагрузке
+      ansible.builtin.systemd_service:
+        name: postgresql
+        state: started
+        enabled: true
+
+    - name: Получить версию сервера
+      ansible.builtin.command: psql --version
+      become_user: postgres
+      register: pg_version_output
+      changed_when: false
+
+    - name: Показать версию PostgreSQL
+      ansible.builtin.debug:
+        msg: "{{ pg_version_output.stdout }}"
+
+    - name: Получить статус кластера
+      ansible.builtin.command: pg_lsclusters
+      register: pg_clusters
+      changed_when: false
+
+    - name: Показать статус кластера
+      ansible.builtin.debug:
+        var: pg_clusters.stdout_lines
+
+  handlers:
+    - name: Включить и запустить PostgreSQL
+      ansible.builtin.systemd_service:
+        name: postgresql
+        state: started
+        enabled: true

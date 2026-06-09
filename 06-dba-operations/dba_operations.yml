@@ -1,0 +1,136 @@
+---
+# Повседневные операции DBA через коллекцию community.postgresql.
+#
+# Демонстрирует ключевые модули:
+#   - community.postgresql.postgresql_db     — базы данных
+#   - community.postgresql.postgresql_user   — роли/пользователи
+#   - community.postgresql.postgresql_privs  — привилегии
+#   - community.postgresql.postgresql_ext    — расширения
+# плюс резервное копирование по расписанию через ansible.builtin.cron.
+#
+# ВАЖНО про пароли: в учебном примере они заданы прямым текстом с no_log.
+# В реальном проекте храните их в ansible-vault и подставляйте переменной:
+#   ansible-vault create vault.yml   →   password: "{{ vault_app_password }}"
+#
+# Запуск:
+#   ansible-playbook -i inventory.ini dba_operations.yml
+#   ansible-playbook -i inventory.ini dba_operations.yml --limit db_master
+
+- name: Операции DBA через community.postgresql
+  hosts: db_master
+  become: true
+  become_user: postgres
+
+  vars:
+    target_db: app_production
+
+    # Пользователи и их атрибуты (пароли — в vault в проде!)
+    pg_users:
+      - name: app_user
+        password: "CHANGE_me_app_123"
+        role_attr_flags: "NOSUPERUSER,NOCREATEDB,LOGIN"
+      - name: readonly_user
+        password: "CHANGE_me_ro_456"
+        role_attr_flags: "NOSUPERUSER,NOCREATEDB,NOCREATEROLE,LOGIN"
+
+    # Расширения для целевой БД
+    pg_extensions:
+      - pg_stat_statements
+      - pgcrypto
+      - uuid-ossp
+
+    # Параметры бэкапа
+    backup_dir: /var/backups/postgresql
+    backup_keep_days: 7
+
+  tasks:
+    # --- Пользователи ------------------------------------------------------
+    - name: Создать пользователей PostgreSQL
+      community.postgresql.postgresql_user:
+        name: "{{ item.name }}"
+        password: "{{ item.password }}"
+        role_attr_flags: "{{ item.role_attr_flags }}"
+        state: present
+      loop: "{{ pg_users }}"
+      no_log: true   # не светить пароли в логах
+
+    # --- База данных -------------------------------------------------------
+    - name: Создать базу данных {{ target_db }}
+      community.postgresql.postgresql_db:
+        name: "{{ target_db }}"
+        owner: app_user
+        encoding: UTF8
+        template: template0
+        state: present
+
+    # --- Расширения --------------------------------------------------------
+    - name: Включить расширения в {{ target_db }}
+      community.postgresql.postgresql_ext:
+        name: "{{ item }}"
+        db: "{{ target_db }}"
+        state: present
+      loop: "{{ pg_extensions }}"
+
+    # --- Привилегии --------------------------------------------------------
+    - name: Дать app_user все права на схему public
+      community.postgresql.postgresql_privs:
+        database: "{{ target_db }}"
+        roles: app_user
+        type: schema
+        objs: public
+        privs: ALL
+        state: present
+
+    - name: Дать readonly_user право CONNECT на БД
+      community.postgresql.postgresql_privs:
+        database: "{{ target_db }}"
+        roles: readonly_user
+        type: database
+        objs: "{{ target_db }}"
+        privs: CONNECT
+        state: present
+
+    - name: Дать readonly_user SELECT на все таблицы public
+      community.postgresql.postgresql_privs:
+        database: "{{ target_db }}"
+        roles: readonly_user
+        type: table
+        objs: ALL_IN_SCHEMA
+        schema: public
+        privs: SELECT
+        state: present
+
+    # --- Бэкап по расписанию ----------------------------------------------
+    - name: Развернуть скрипт резервного копирования
+      ansible.builtin.template:
+        src: templates/pg_backup.sh.j2
+        dest: /usr/local/bin/pg_backup.sh
+        owner: postgres
+        group: postgres
+        mode: "0750"
+      become_user: root
+
+    - name: Поставить ежедневный бэкап в cron (03:30)
+      ansible.builtin.cron:
+        name: "PostgreSQL daily backup"
+        user: postgres
+        minute: "30"
+        hour: "3"
+        job: "/usr/local/bin/pg_backup.sh >> /var/log/pg_backup.log 2>&1"
+        state: present
+      become_user: root
+
+    # --- Проверка ----------------------------------------------------------
+    - name: Проверить созданные объекты
+      community.postgresql.postgresql_query:
+        db: "{{ target_db }}"
+        query: >
+          SELECT extname FROM pg_extension
+          WHERE extname = ANY(%(ext)s) ORDER BY extname
+        named_args:
+          ext: "{{ pg_extensions }}"
+      register: ext_check
+
+    - name: Показать включённые расширения
+      ansible.builtin.debug:
+        var: ext_check.query_result

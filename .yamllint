@@ -1,0 +1,22 @@
+---
+# Конфигурация yamllint для учебных примеров.
+# Расслабляем правила, неудобные в Ansible/Jinja2 (длинные строки шаблонов,
+# обязательность --- и т.п.), оставляя проверку реальных ошибок структуры.
+
+extends: relaxed
+
+rules:
+  line-length:
+    max: 160
+    level: warning
+  comments:
+    min-spaces-from-content: 1
+  document-start: disable
+  trailing-spaces: enable
+  truthy:
+    allowed-values: ["true", "false", "yes", "no"]
+    level: warning
+
+# cloud-init user-data — не обычный YAML-плейбук, проверяется отдельно.
+ignore: |
+  01-cloud-init/user-data

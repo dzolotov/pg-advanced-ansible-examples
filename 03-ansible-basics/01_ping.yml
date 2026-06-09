@@ -1,0 +1,44 @@
+---
+# Первый playbook: проверка связи и сбор фактов.
+#
+# Демонстрирует два базовых модуля:
+#   - ansible.builtin.ping  — проверка доступности и работоспособности Python
+#   - ansible.builtin.setup — сбор фактов (facts) об удалённой системе
+#
+# Запуск:
+#   ansible-playbook 01_ping.yml
+#   ansible-playbook 01_ping.yml --limit db_master
+
+- name: Проверка связи и сбор фактов о хостах
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    - name: Ping всех хостов
+      ansible.builtin.ping:
+
+    - name: Сообщение об успешном подключении
+      ansible.builtin.debug:
+        msg: "Хост {{ inventory_hostname }} доступен ({{ ansible_host | default('localhost') }})"
+
+    - name: Явный сбор фактов (setup)
+      ansible.builtin.setup:
+        gather_subset:
+          - "!all"
+          - min
+          - hardware
+
+    - name: Показать ключевые факты о системе
+      ansible.builtin.debug:
+        msg: |
+          Hostname:     {{ ansible_hostname }}
+          ОС:           {{ ansible_distribution }} {{ ansible_distribution_version }}
+          Ядро:         {{ ansible_kernel }}
+          vCPU:         {{ ansible_processor_vcpus | default('n/a') }}
+          RAM (МБ):     {{ ansible_memtotal_mb | default('n/a') }}
+          Python:       {{ ansible_python_version }}
+
+    - name: Показать факты о дисках (отфильтрованные)
+      ansible.builtin.debug:
+        var: ansible_mounts
+      when: ansible_mounts is defined
